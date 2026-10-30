@@ -20,6 +20,11 @@ except FileNotFoundError:
 st.set_page_config(page_title="Ciel - Tu Asistente Estelar", page_icon=icono_ciel, layout="wide")
 
 # ==========================================
+# LLAVE MAESTRA Y CONFIGURACIÓN DE APIS
+# ==========================================
+MASTER_API_KEY = os.environ.get("MASTER_API_KEY", "sk_live_tu_llave_ultrasecreta_personalizada_2026")
+
+# ==========================================
 # ESTADO DE NAVEGACIÓN
 # ==========================================
 if 'modo' not in st.session_state:
