@@ -5,7 +5,7 @@ import re
 import secrets
 import time
 
-from huggingface_hub import InferenceClient
+from google import genai
 from gtts import gTTS
 import numpy as np
 import pandas as pd
@@ -59,11 +59,12 @@ if "ultimo_qr_token" not in st.session_state:
     st.session_state.ultimo_qr_token = ""
 
 # ==========================================
-# CONFIGURACIÓN DE API HUGGING FACE
+# CONFIGURACIÓN DE API GOOGLE GEMINI
 # ==========================================
-hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACEHUB_API_TOKEN") or os.environ.get("HF_API_TOKEN")
-HF_MODEL = os.environ.get("HF_MODEL", "Qwen/Qwen2.5-72B-Instruct")
-hf_client = InferenceClient(api_key=hf_token) if hf_token else None
+gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+FALLBACK_MODEL_NAME = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+client = genai.Client(api_key=gemini_key) if gemini_key else None
 
 # ==========================================
 # CSS PERSONALIZADO: ESTELAR, MÓVIL Y REPRODUCTOR
@@ -229,10 +230,7 @@ def mostrar_respuesta_y_voz(texto: str, texto_voz: str | None = None, encabezado
     return audio_bytes
 
 
-def consultar_ia(prompt_usuario: str) -> str:
-    if not hf_client:
-        return "⚠️ Falta configurar la clave de Hugging Face en Render (`HF_TOKEN`)."
-
+def _invocar_gemini_con_reintentos(modelo: str, prompt_usuario: str) -> str:
     esperas = [1, 2, 4]
     ultimo_error = None
 
@@ -240,24 +238,41 @@ def consultar_ia(prompt_usuario: str) -> str:
         if pausa:
             time.sleep(pausa)
         try:
-            completion = hf_client.chat.completions.create(
-                model=HF_MODEL,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt_usuario},
-                ],
-                temperature=0.7,
-                max_tokens=1024,
+            response = client.models.generate_content(
+                model=modelo,
+                contents=prompt_usuario,
+                config={
+                    "system_instruction": SYSTEM_PROMPT,
+                    "temperature": 0.7,
+                    "max_output_tokens": 1024,
+                },
             )
-            contenido = completion.choices[0].message.content
-            return (contenido or "").strip() or "⚠️ Ciel no recibió contenido en la respuesta."
+            return (response.text or "").strip() or "⚠️ Ciel no recibió contenido en la respuesta."
         except Exception as e:
             ultimo_error = e
             mensaje_err = str(e)
-            if "503" not in mensaje_err and "429" not in mensaje_err and "502" not in mensaje_err:
+            if "404" in mensaje_err or "403" in mensaje_err or "400" in mensaje_err:
+                break
+            if "503" not in mensaje_err and "UNAVAILABLE" not in mensaje_err and "429" not in mensaje_err:
                 break
 
-    return f"⚠️ Error al conectar con Hugging Face tras reintentar: {ultimo_error}"
+    raise RuntimeError(str(ultimo_error))
+
+
+def consultar_gemini(prompt_usuario: str) -> str:
+    if not client:
+        return "⚠️ Falta configurar la clave de Google Gemini en las variables de entorno de Render (`GEMINI_API_KEY`)."
+
+    try:
+        return _invocar_gemini_con_reintentos(MODEL_NAME, prompt_usuario)
+    except Exception as error_principal:
+        msg_principal = str(error_principal)
+        if ("503" in msg_principal or "UNAVAILABLE" in msg_principal) and FALLBACK_MODEL_NAME and FALLBACK_MODEL_NAME != MODEL_NAME:
+            try:
+                return _invocar_gemini_con_reintentos(FALLBACK_MODEL_NAME, prompt_usuario)
+            except Exception:
+                pass
+        return f"⚠️ Error al conectar con Google Gemini: {error_principal}"
 
 
 def preparar_dataframe_asistencia(df_base: pd.DataFrame) -> pd.DataFrame:
@@ -346,7 +361,7 @@ if modo == "🤖 Modo IA (Tutor)":
 
         with st.chat_message("assistant", avatar=icono_ciel):
             with st.spinner("Ciel está procesando en el núcleo estelar..."):
-                respuesta_texto = consultar_ia(prompt)
+                respuesta_texto = consultar_gemini(prompt)
                 audio_bytes = mostrar_respuesta_y_voz(respuesta_texto)
                 st.session_state.messages.append({
                     "role": "assistant",
@@ -375,7 +390,7 @@ elif modo == "🌟 Ayudante Estelar":
                     f"o sistema '{universidad}', específicamente en este punto: '{paso_actual}'. "
                     f"Explícale paso a paso qué debe hacer."
                 )
-                respuesta = consultar_ia(prompt_inscripcion)
+                respuesta = consultar_gemini(prompt_inscripcion)
                 mostrar_respuesta_y_voz(respuesta, encabezado="### 🌟 Orientación de Ciel:")
         else:
             st.warning("Por favor, completa ambos campos para que Ciel pueda guiarte con precisión.")
@@ -401,7 +416,7 @@ elif modo == "📅 Modo Plan de Estudio":
                     f"Crea un plan detallado para la materia '{materia}'. "
                     f"El examen es {fecha_examen} y cuenta con {horas_disponibles} horas diarias."
                 )
-                respuesta = consultar_ia(prompt_plan)
+                respuesta = consultar_gemini(prompt_plan)
                 mostrar_respuesta_y_voz(respuesta)
         else:
             st.warning("Debe ingresar la materia o examen.")
@@ -434,7 +449,7 @@ elif modo == "📄 Modo Lector de Documentos":
 
                         texto_corto = texto_extraido[:8000]
                         prompt_doc = f"Basado en este documento:\n{texto_corto}\n\nResponde: {pregunta_doc}"
-                        respuesta = consultar_ia(prompt_doc)
+                        respuesta = consultar_gemini(prompt_doc)
                         mostrar_respuesta_y_voz(respuesta, encabezado="### 💡 Diagnóstico de Ciel:")
                     except Exception as e:
                         st.error(f"Error al procesar el archivo: {e}")
@@ -465,7 +480,7 @@ elif modo == "📝 Modo Creador de Exámenes":
                     f"sobre '{tema_examen}' con un límite de tiempo de {tiempo_limite} minutos "
                     f"(Dificultad: {dificultad})."
                 )
-                respuesta = consultar_ia(prompt_examen)
+                respuesta = consultar_gemini(prompt_examen)
                 mostrar_respuesta_y_voz(
                     respuesta,
                     texto_voz=f"Evaluación iniciada. Cuentas con {tiempo_limite} minutos para resolverla.",
