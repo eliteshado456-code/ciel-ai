@@ -1,5 +1,5 @@
 streamlit
-google-genai
+huggingface_hub
 gtts
 pillow
 pypdf
