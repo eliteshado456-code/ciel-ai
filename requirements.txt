@@ -2,4 +2,7 @@ streamlit
 google-genai
 gtts
 pillow
-pypdf2
+pypdf
+pandas
+openpyxl
+opencv-python-headless
