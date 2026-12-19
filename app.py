@@ -341,4 +341,247 @@ def _invocar_gemini_rapido(modelo: str, prompt_usuario: str) -> str:
             return (response.text or "").strip() or "⚠️ Ciel no recibió contenido en la respuesta."
         except Exception as e:
             ultimo = e
-            msg = str(
+            msg = str(e)
+            if "404" in msg or "403" in msg or "400" in msg:
+                raise
+            if "503" not in msg and "UNAVAILABLE" not in msg and "429" not in msg:
+                raise
+    raise RuntimeError(str(ultimo))
+
+
+def consultar_gemini_rapido(prompt_usuario: str) -> str:
+    if not client:
+        return "⚠️ Falta configurar `GEMINI_API_KEY` en Render."
+    try:
+        return _invocar_gemini_rapido(MODEL_NAME, prompt_usuario)
+    except Exception as err:
+        msg = str(err)
+        if ("503" in msg or "UNAVAILABLE" in msg or "429" in msg) and FALLBACK_MODEL_NAME != MODEL_NAME:
+            try:
+                return _invocar_gemini_rapido(FALLBACK_MODEL_NAME, prompt_usuario)
+            except Exception:
+                pass
+        return f"⚠️ Error al conectar con Google Gemini: {err}"
+
+
+def generar_preguntas_examen(tema: str, dificultad: str, cantidad: int, tipo: str) -> list[dict]:
+    prompt_json = (
+        f"Genera exactamente {cantidad} preguntas de examen sobre '{tema}' "
+        f"(dificultad: {dificultad}, formato: '{tipo}'). "
+        "Responde ÚNICAMENTE con un JSON válido (sin markdown ni texto extra) con esta estructura:\n"
+        '{"preguntas":[{"numero":1,"enunciado":"...","tipo":"Opción múltiple|Verdadero o Falso|Preguntas de Desarrollo",'
+        '"opciones":["A) ...","B) ...","C) ...","D) ..."],"respuesta_correcta":"..."}]}'
+    )
+    crudo = consultar_gemini_rapido(prompt_json)
+    limpio = re.sub(r"^```(?:json)?\s*|\s*```$", "", crudo.strip(), flags=re.DOTALL)
+
+    try:
+        data = json.loads(limpio)
+        preguntas = data.get("preguntas", [])
+        if isinstance(preguntas, list) and preguntas:
+            return preguntas[:cantidad]
+    except Exception:
+        pass
+
+    return [
+        {
+            "numero": i + 1,
+            "enunciado": f"Pregunta {i + 1} sobre {tema} ({dificultad}).",
+            "tipo": tipo,
+            "opciones": ["A) Opción 1", "B) Opción 2", "C) Opción 3", "D) Opción 4"],
+            "respuesta_correcta": "",
+        }
+        for i in range(cantidad)
+    ]
+
+
+def preparar_dataframe_asistencia(df_base: pd.DataFrame) -> pd.DataFrame:
+    df = df_base.copy()
+    if "Asistencia" not in df.columns:
+        df["Asistencia"] = "Ausente"
+    if "Hora_Registro" not in df.columns:
+        df["Hora_Registro"] = "--:--:--"
+    df["Identificacion"] = df["Identificacion"].astype(str).str.strip()
+    return df
+
+
+def registrar_asistencia_qr(id_escaneado: str) -> tuple[str, str]:
+    df = st.session_state.df_asistencia
+    if df is None:
+        return "⚠️ Primero carga una lista o archivo de asistencia.", "warning"
+
+    id_limpio = str(id_escaneado).strip()
+    df["Identificacion"] = df["Identificacion"].astype(str).str.strip()
+    coincidencias = df.index[df["Identificacion"] == id_limpio].tolist()
+
+    if coincidencias:
+        idx = coincidencias[0]
+        nombre_alumno = df.at[idx, "Nombre"]
+        if df.at[idx, "Asistencia"] == "Presente":
+            return f"🔁 {nombre_alumno} ya registrado.", "info"
+
+        hora_actual = datetime.now().strftime("%H:%M:%S")
+        df.at[idx, "Asistencia"] = "Presente"
+        df.at[idx, "Hora_Registro"] = hora_actual
+        st.session_state.df_asistencia = df
+        return f"✅ {nombre_alumno} registrado a las {hora_actual}.", "success"
+
+    return f"❌ ID '{id_limpio}' no está en la lista.", "error"
+
+
+def decodificar_qr_imagen(imagen_pil: Image.Image) -> str:
+    detector = cv2.QRCodeDetector()
+    img_bgr = cv2.cvtColor(np.array(imagen_pil.convert("RGB")), cv2.COLOR_RGB2BGR)
+    datos, _, _ = detector.detectAndDecode(img_bgr)
+    if datos:
+        return datos.strip()
+    gris = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    datos_gris, _, _ = detector.detectAndDecode(gris)
+    return datos_gris.strip() if datos_gris else ""
+
+
+def procesar_lectura_qr(dato_qr: str, origen_token: str) -> None:
+    token_actual = f"{origen_token}:{dato_qr}"
+    if token_actual != st.session_state.ultimo_qr_token:
+        st.session_state.ultimo_qr_token = token_actual
+        mensaje, nivel = registrar_asistencia_qr(dato_qr)
+        st.session_state["ultimo_resultado_qr"] = (mensaje, nivel)
+        st.session_state["ultimo_audio_qr"] = generar_audio_bytes(mensaje) if activar_voz else None
+
+    resultado = st.session_state.get("ultimo_resultado_qr")
+    if resultado:
+        mensaje, nivel = resultado
+        getattr(st, nivel)(mensaje)
+        audio_qr = st.session_state.get("ultimo_audio_qr")
+        if activar_voz and audio_qr:
+            st.audio(audio_qr, format="audio/mp3")
+
+
+# ==========================================
+# 1. MODO IA (Tutor Conversacional Rápido)
+# ==========================================
+if modo == "🤖 Modo IA (Tutor)":
+    st.title("🌌 Ciel AI — Núcleo Estelar")
+    st.markdown("<p style='color: #94a3b8; margin-bottom: 20px;'>Modo IA optimizado para respuesta rápida y auditoría de puntuación.</p>", unsafe_allow_html=True)
+
+    for i, msg in enumerate(st.session_state.messages):
+        avatar_a_usar = icono_ciel if msg["role"] == "assistant" else "👤"
+        with st.chat_message(msg["role"], avatar=avatar_a_usar):
+            st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                if mostrar_auditoria_signos:
+                    render_auditoria_signos(msg["content"], f"hist_{i}")
+                if activar_voz:
+                    if msg.get("audio_bytes"):
+                        st.audio(msg["audio_bytes"], format="audio/mp3")
+                    elif st.button("🔊 Generar voz", key=f"voz_hist_{i}"):
+                        audio_b = generar_audio_bytes(msg["content"])
+                        if audio_b:
+                            msg["audio_bytes"] = audio_b
+                            st.rerun()
+
+    if prompt := st.chat_input("Transmita su consulta o símbolo al núcleo de Ciel..."):
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user", avatar="👤"):
+            st.markdown(prompt)
+            if mostrar_auditoria_signos:
+                render_auditoria_signos(prompt, f"usr_{len(st.session_state.messages)}")
+
+        with st.chat_message("assistant", avatar=icono_ciel):
+            t0 = time.perf_counter()
+            with st.spinner("Respondiendo..."):
+                respuesta_texto = consultar_gemini_rapido(prompt)
+            elapsed = time.perf_counter() - t0
+
+            st.markdown(respuesta_texto)
+            st.caption(f"⚡ Tiempo de respuesta: {elapsed:.2f}s")
+
+            if mostrar_auditoria_signos:
+                render_auditoria_signos(respuesta_texto, f"ast_{len(st.session_state.messages)}")
+
+            audio_bytes = generar_audio_bytes(respuesta_texto) if activar_voz else None
+            if audio_bytes:
+                st.audio(audio_bytes, format="audio/mp3")
+
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": respuesta_texto,
+                "audio_bytes": audio_bytes,
+            })
+
+# ==========================================
+# 2. AYUDANTE ESTELAR (Inscripción Paso a Paso)
+# ==========================================
+elif modo == "🌟 Ayudante Estelar":
+    st.title("🌟 Ayudante Estelar — Guía de Inscripción")
+    st.markdown("<p style='color: #94a3b8;'>Orientación paso a paso para facilitar tus trámites y procesos de inscripción universitaria sin complicaciones.</p>", unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        universidad = st.text_input("Universidad o Sistema Web (Ej. UNEFA / SICEU):")
+    with col2:
+        paso_actual = st.text_input("¿En qué parte o paso tienes dudas?:")
+
+    if st.button("🚀 Generar Guía Paso a Paso"):
+        if universidad and paso_actual:
+            with st.spinner("Ciel está preparando tu ruta de inscripción estelar..."):
+                prompt_inscripcion = (
+                    f"El estudiante necesita ayuda con su proceso de inscripción en la universidad "
+                    f"o sistema '{universidad}', específicamente en este punto: '{paso_actual}'. "
+                    f"Explícale paso a paso qué debe hacer."
+                )
+                respuesta = consultar_gemini_rapido(prompt_inscripcion)
+                mostrar_respuesta_y_voz(respuesta, encabezado="### 🌟 Orientación de Ciel:")
+        else:
+            st.warning("Por favor, completa ambos campos para que Ciel pueda guiarte con precisión.")
+
+# ==========================================
+# 3. MODO PLAN DE ESTUDIO
+# ==========================================
+elif modo == "📅 Modo Plan de Estudio":
+    st.title("📅 Planificador Cuántico")
+    st.markdown("<p style='color: #94a3b8;'>Optimización temporal y distribución de cargas de estudio.</p>", unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        materia = st.text_input("Materia o Examen:")
+        fecha_examen = st.text_input("¿Para cuándo es?:")
+    with col2:
+        horas_disponibles = st.slider("Horas de estudio diarias:", 1, 8, 2)
+
+    if st.button("✨ Iniciar Secuencia de Planificación"):
+        if materia:
+            with st.spinner("Calculando ruta temporal óptima..."):
+                prompt_plan = (
+                    f"Crea un plan detallado para la materia '{materia}'. "
+                    f"El examen es {fecha_examen} y cuenta con {horas_disponibles} horas diarias."
+                )
+                respuesta = consultar_gemini_rapido(prompt_plan)
+                mostrar_respuesta_y_voz(respuesta)
+        else:
+            st.warning("Debe ingresar la materia o examen.")
+
+# ==========================================
+# 4. MODO LECTOR DE DATOS Y ARCHIVO ESTELAR
+# ==========================================
+elif modo == "📄 Modo Lector de Documentos":
+    st.title("📄 Lector de datos y archivo estelar")
+    st.markdown("<p style='color: #94a3b8;'>Análisis estelar de contenido documental (PDF / TXT).</p>", unsafe_allow_html=True)
+
+    uploaded_file = st.file_uploader("Cargue su archivo de texto o PDF", type=["pdf", "txt"])
+
+    if uploaded_file is not None:
+        st.success(f"¡Archivo '{uploaded_file.name}' sincronizado con éxito!")
+        pregunta_doc = st.text_input("¿Qué parámetro o análisis requiere extraer del documento?")
+
+        if st.button("🔍 Ejecutar Análisis Documental"):
+            if pregunta_doc:
+                with st.spinner("Extrayendo información del documento..."):
+                    try:
+                        if uploaded_file.name.lower().endswith(".pdf"):
+                            reader = PdfReader(uploaded_file)
+                            texto_extraido = "\n".join((page.extract_text() or "") for page in reader.pages)
+                        else:
+                            texto_extraido = uploaded_file.getvalue().decode("utf-8", errors="replace")
+
+                        if len(texto
