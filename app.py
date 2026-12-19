@@ -1,4 +1,5 @@
-from collections import Counter
+
+   from collections import Counter
 from datetime import datetime
 from io import BytesIO
 import json
@@ -584,4 +585,201 @@ elif modo == "📄 Modo Lector de Documentos":
                         else:
                             texto_extraido = uploaded_file.getvalue().decode("utf-8", errors="replace")
 
-                        if len(texto
+                        if len(texto_extraido) > 8000:
+                            st.info("El documento supera los 8,000 caracteres; se analizarán los primeros 8,000 caracteres.")
+
+                        texto_corto = texto_extraido[:8000]
+                        prompt_doc = f"Basado en este documento:\n{texto_corto}\n\nResponde: {pregunta_doc}"
+                        respuesta = consultar_gemini_rapido(prompt_doc)
+                        mostrar_respuesta_y_voz(respuesta, encabezado="### 💡 Diagnóstico de Ciel:")
+                    except Exception as e:
+                        st.error(f"Error al procesar el archivo: {e}")
+            else:
+                st.warning("Ingrese una consulta sobre el documento.")
+
+# ==========================================
+# 5. SIMULADOR DE PRUEBA CÓSMICO
+# ==========================================
+elif modo == "📝 Modo Creador de Exámenes":
+    st.title("📝 Simulador de prueba cósmico")
+    st.markdown(
+        "<p style='color: #94a3b8;'>Generación interactiva de reactivos con confirmación previa y respuesta directa.</p>",
+        unsafe_allow_html=True,
+    )
+
+    col1, col2 = st.columns(2)
+    with col1:
+        tema_examen = st.text_input("¿Sobre qué área temática se evaluará?")
+        dificultad = st.selectbox("Nivel de calibración:", ["Básico", "Intermedio", "Universitario / Avanzado"])
+    with col2:
+        num_preguntas = st.slider("Cantidad de reactivos:", 3, 10, 5)
+        tiempo_limite = st.slider("Tiempo límite para resolver (minutos):", 1, 30, 10)
+        tipo_preguntas = st.selectbox(
+            "Formato de evaluación:",
+            ["Opción múltiple", "Verdadero o Falso", "Preguntas de Desarrollo"],
+        )
+
+    if st.button("✨ Preparar Evaluación"):
+        if tema_examen.strip():
+            st.session_state.examen_pendiente_confirmacion = {
+                "tema": tema_examen.strip(),
+                "dificultad": dificultad,
+                "cantidad": num_preguntas,
+                "tiempo": tiempo_limite,
+                "tipo": tipo_preguntas,
+            }
+            st.session_state.examen_activo = None
+            st.session_state.correccion_examen = None
+        else:
+            st.warning("¡Debe especificar el tema de la evaluación!")
+
+    config_pendiente = st.session_state.examen_pendiente_confirmacion
+    if config_pendiente and not st.session_state.examen_activo:
+        st.info(
+            f"¿Deseas realizar esta prueba de **{config_pendiente['tema']}** "
+            f"({config_pendiente['cantidad']} preguntas · {config_pendiente['tipo']} · "
+            f"límite {config_pendiente['tiempo']} min)?"
+        )
+        c_si, c_no = st.columns(2)
+        with c_si:
+            if st.button("✅ Sí, hacer la prueba"):
+                with st.spinner("Generando preguntas del simulador..."):
+                    preguntas = generar_preguntas_examen(
+                        config_pendiente["tema"],
+                        config_pendiente["dificultad"],
+                        config_pendiente["cantidad"],
+                        config_pendiente["tipo"],
+                    )
+                st.session_state.examen_activo = {
+                    **config_pendiente,
+                    "inicio_ts": time.time(),
+                    "preguntas": preguntas,
+                }
+                st.session_state.examen_pendiente_confirmacion = None
+                st.session_state.respuestas_examen = {}
+                st.session_state.correccion_examen = None
+                if activar_voz:
+                    audio_ex = generar_audio_bytes(
+                        f"Evaluación iniciada. Tienes {config_pendiente['tiempo']} minutos."
+                    )
+                    if audio_ex:
+                        st.audio(audio_ex, format="audio/mp3")
+                st.rerun()
+        with c_no:
+            if st.button("❌ No, cancelar"):
+                st.session_state.examen_pendiente_confirmacion = None
+                st.rerun()
+
+    examen = st.session_state.examen_activo
+    if examen:
+        restante_seg = max(0, int(examen["tiempo"] * 60 - (time.time() - examen["inicio_ts"])))
+        mins, segs = divmod(restante_seg, 60)
+        st.markdown(f"### ⏱️ Evaluación Activa — Tiempo restante: `{mins:02d}:{segs:02d}`")
+
+        for idx, preg in enumerate(examen["preguntas"]):
+            num = preg.get("numero", idx + 1)
+            enunciado = preg.get("enunciado", "")
+            tipo_p = preg.get("tipo", examen["tipo"])
+            clave_base = f"ex_{idx}"
+
+            st.markdown(f"**{num}. {enunciado}**")
+
+            if tipo_p == "Verdadero o Falso":
+                col_v, col_f = st.columns(2)
+                estado_previo = st.session_state.respuestas_examen.get(clave_base, "")
+                with col_v:
+                    marcado_v = st.checkbox("Verdadero", value=(estado_previo == "Verdadero"), key=f"vf_v_{idx}")
+                with col_f:
+                    marcado_f = st.checkbox("Falso", value=(estado_previo == "Falso"), key=f"vf_f_{idx}")
+
+                if marcado_v and marcado_f:
+                    st.caption("⚠️ Marca solo un cuadrito (Verdadero o Falso).")
+                    st.session_state.respuestas_examen[clave_base] = "Verdadero (ambos marcados)"
+                elif marcado_v:
+                    st.session_state.respuestas_examen[clave_base] = "Verdadero"
+                elif marcado_f:
+                    st.session_state.respuestas_examen[clave_base] = "Falso"
+                else:
+                    st.session_state.respuestas_examen[clave_base] = ""
+
+            elif tipo_p == "Opción múltiple":
+                opciones = preg.get("opciones") or ["A) Opción A", "B) Opción B", "C) Opción C", "D) Opción D"]
+                seleccion = st.radio(
+                    "Selecciona una opción:",
+                    opciones,
+                    index=None,
+                    key=f"om_{idx}",
+                )
+                st.session_state.respuestas_examen[clave_base] = seleccion or ""
+
+            else:
+                texto_resp = st.text_area(
+                    "Escribe tu respuesta de desarrollo:",
+                    value=st.session_state.respuestas_examen.get(clave_base, ""),
+                    height=110,
+                    key=f"dev_{idx}",
+                )
+                st.session_state.respuestas_examen[clave_base] = texto_resp
+
+            st.markdown("---")
+
+        c_env, c_lim = st.columns(2)
+        with c_env:
+            if st.button("📤 Enviar y Calificar Prueba"):
+                resumen_items = []
+                for idx, preg in enumerate(examen["preguntas"]):
+                    resp_usr = st.session_state.respuestas_examen.get(f"ex_{idx}", "(Sin responder)")
+                    resumen_items.append(
+                        f"P{idx + 1}: {preg.get('enunciado', '')}\n"
+                        f"Respuesta del estudiante: {resp_usr or '(Sin responder)'}\n"
+                        f"Referencia: {preg.get('respuesta_correcta', '')}"
+                    )
+                prompt_calif = (
+                    f"Califica esta prueba de {examen['tema']} ({examen['dificultad']}). "
+                    "Indica aciertos/observaciones por pregunta y una calificación final estimada.\n\n"
+                    + "\n\n".join(resumen_items)
+                )
+                with st.spinner("Ciel está revisando tus respuestas..."):
+                    st.session_state.correccion_examen = consultar_gemini_rapido(prompt_calif)
+        with c_lim:
+            if st.button("🔄 Nueva Prueba"):
+                st.session_state.examen_activo = None
+                st.session_state.respuestas_examen = {}
+                st.session_state.correccion_examen = None
+                st.rerun()
+
+        if st.session_state.correccion_examen:
+            st.markdown("### 🌟 Retroalimentación de Ciel")
+            st.markdown(st.session_state.correccion_examen)
+
+# ==========================================
+# 6. MODO ESCÁNER QR DE ASISTENCIA
+# ==========================================
+elif modo == "📷 Modo Escáner QR":
+    st.title("📷 Control de Asistencia QR — Ciel AI")
+    st.markdown("<p style='color: #94a3b8;'>Carga tu listado en Excel, escanea códigos QR desde cámara o imagen y descarga el reporte actualizado.</p>", unsafe_allow_html=True)
+
+    col_izq, col_der = st.columns(2)
+
+    with col_izq:
+        st.subheader("1. Gestión de Listados (.xlsx)")
+        archivo_excel = st.file_uploader(
+            "Sube una Lista Oficial o una Asistencia Existente (.xlsx)",
+            type=["xlsx"],
+            key="uploader_asistencia_xlsx",
+        )
+
+        if archivo_excel is not None:
+            try:
+                df_leido = pd.read_excel(archivo_excel)
+                if not {"Identificacion", "Nombre"}.issubset(df_leido.columns):
+                    st.error("El archivo debe contener las columnas 'Identificacion' y 'Nombre'.")
+                elif st.session_state.get("ultimo_excel_cargado") != archivo_excel.name:
+                    st.session_state.df_asistencia = preparar_dataframe_asistencia(df_leido)
+                    st.session_state.nombre_archivo_qr = f"asistencia_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
+                    st.session_state.ultimo_excel_cargado = archivo_excel.name
+                    st.success(f"Listado '{archivo_excel.name}' cargado correctamente.")
+            except Exception as e:
+                st.error(f"No se pudo leer el archivo Excel: {e}")
+
+    with col_der:
