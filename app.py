@@ -45,8 +45,17 @@ if "llave_acceso_activa" not in st.session_state:
 # ==========================================
 # ESTADO DE NAVEGACIÓN, CHAT, QR Y EXAMEN
 # ==========================================
-if "modo" not in st.session_state:
-    st.session_state.modo = "🤖 Modo IA (Tutor)"
+MODOS_DISPONIBLES = [
+    "🤖 Modo IA (Tutor)",
+    "🌟 Ayudante Estelar",
+    "📅 Modo Plan de Estudio",
+    "📄 Modo Lector de Documentos",
+    "📝 Modo Creador de Exámenes",
+    "📷 Modo Escáner QR",
+]
+
+if "modo" not in st.session_state or st.session_state.modo not in MODOS_DISPONIBLES:
+    st.session_state.modo = MODOS_DISPONIBLES[0]
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -176,7 +185,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# MENÚ LATERAL
+# MENÚ LATERAL (NAVEGACIÓN GARANTIZADA)
 # ==========================================
 if isinstance(icono_ciel, Image.Image):
     st.sidebar.image(icono_ciel)
@@ -185,20 +194,15 @@ st.sidebar.title("🌟 Ciel AI")
 st.sidebar.markdown("<p style='color: #94a3b8; font-size: 12px;'>SISTEMA DE ASISTENCIA ESTELAR</p>", unsafe_allow_html=True)
 st.sidebar.markdown("---")
 
-MODOS_MENU = [
-    ("💬 Interfaz Tutor IA", "🤖 Modo IA (Tutor)"),
-    ("🌟 Ayudante Estelar", "🌟 Ayudante Estelar"),
-    ("📅 Planificador Cuántico", "📅 Modo Plan de Estudio"),
-    ("📄 Lector de datos y archivo estelar", "📄 Modo Lector de Documentos"),
-    ("📝 Simulador de prueba cósmico", "📝 Modo Creador de Exámenes"),
-    ("📷 Escáner QR de Asistencia", "📷 Modo Escáner QR"),
-]
+modo = st.sidebar.radio(
+    "Selecciona un modo:",
+    options=MODOS_DISPONIBLES,
+    index=MODOS_DISPONIBLES.index(st.session_state.modo),
+    key="selector_modo_radio",
+)
+st.session_state.modo = modo
 
-for etiqueta_boton, valor_modo in MODOS_MENU:
-    if st.sidebar.button(etiqueta_boton):
-        st.session_state.modo = valor_modo
-    st.sidebar.markdown("---")
-
+st.sidebar.markdown("---")
 activar_voz = st.sidebar.checkbox("🔊 Habilitar Canal de Voz (Manual)", value=False)
 mostrar_auditoria_signos = st.sidebar.checkbox("🔎 Auditoría de Signos en Modo IA", value=True)
 
@@ -208,8 +212,6 @@ with st.sidebar.expander("🔑 Llave de Acceso del Núcleo"):
     if st.button("🔄 Generar Nueva Llave Temporal"):
         st.session_state.llave_acceso_activa = secrets.token_urlsafe(16)
         st.rerun()
-
-modo = st.session_state.modo
 
 # ==========================================
 # DETECTOR DE SIGNOS DE PUNTUACIÓN Y MARCAS
@@ -259,4 +261,84 @@ def analizar_puntuacion_ciel(texto: str) -> dict[str, int]:
     conteo["Apóstrofo"] = apostrofos
     conteo["Comillas simples"] = max(0, comillas_simples_raw - apostrofos)
 
-    conteo["Raya (— / –)"]
+    conteo["Raya (— / –)"] = texto_sin_fences.count("—") + texto_sin_fences.count("–")
+    conteo["Guion (-)"] = len(re.findall(r"(?<!-)-(?!-)", texto_sin_fences))
+    conteo["Guion bajo (_)"] = texto_sin_fences.count("_")
+    conteo["Barra inversa (\\)"] = texto_sin_fences.count("\\")
+    conteo["Asterisco (*)"] = texto_sin_fences.count("*")
+
+    conteo["Tilde / acento"] = len(re.findall(r"[áéíóúÁÉÍÓÚ´]", texto_sin_fences))
+    conteo["Diéresis (¨ / ü)"] = len(re.findall(r"[üÜ¨]", texto_sin_fences))
+    conteo["Punto volado (·)"] = texto_sin_fences.count("·")
+
+    conteo["Arroba (@)"] = texto_sin_fences.count("@")
+    conteo["Numeral (#)"] = texto_sin_fences.count("#")
+    conteo["Porcentaje (%)"] = texto_sin_fences.count("%")
+    conteo["Signo de sección (§)"] = texto_sin_fences.count("§")
+    conteo["Calderón / párrafo (¶)"] = texto_sin_fences.count("¶")
+
+    return {k: v for k, v in conteo.items() if v > 0}
+
+
+def render_auditoria_signos(texto: str, key_sufijo: str) -> None:
+    hallazgos = analizar_puntuacion_ciel(texto)
+    with st.expander(f"🔎 Signos detectados ({sum(hallazgos.values())} marcas)", expanded=False):
+        if not hallazgos:
+            st.caption("No se detectaron signos de la lista en este mensaje.")
+            return
+        df_signos = pd.DataFrame([{"Signo": k, "Cantidad": v} for k, v in hallazgos.items()])
+        st.dataframe(df_signos, use_container_width=True, hide_index=True)
+
+
+# ==========================================
+# FUNCIONES NÚCLEO DE AUDIO, IA, QR Y EXAMEN
+# ==========================================
+SYSTEM_PROMPT = (
+    "Eres Ciel, una inteligencia artificial de asistencia estelar dulce, empática y concisa. "
+    "Responde con claridad y brevedad para minimizar la latencia. "
+    "Firma siempre con: '¡A seguir brillando y aprendiendo! 🌟 — Ciel'."
+)
+
+
+def generar_audio_bytes(texto: str) -> bytes | None:
+    try:
+        texto_limpio = re.sub(r"[🌟✨🤖💬📄📅📝⚠️👤📷✅🔁❌§¶·]", "", texto).strip()
+        if not texto_limpio:
+            return None
+        buffer_audio = BytesIO()
+        gTTS(text=texto_limpio[:600], lang="es", slow=False).write_to_fp(buffer_audio)
+        buffer_audio.seek(0)
+        return buffer_audio.read()
+    except Exception:
+        return None
+
+
+def mostrar_respuesta_y_voz(texto: str, texto_voz: str | None = None, encabezado: str | None = None) -> bytes | None:
+    if encabezado:
+        st.markdown(encabezado)
+    st.markdown(texto)
+    audio_bytes = generar_audio_bytes(texto_voz or texto) if activar_voz else None
+    if audio_bytes:
+        st.audio(audio_bytes, format="audio/mp3")
+    return audio_bytes
+
+
+def _invocar_gemini_rapido(modelo: str, prompt_usuario: str) -> str:
+    ultimo = None
+    for pausa in (0, 0.5, 1.0):
+        if pausa:
+            time.sleep(pausa)
+        try:
+            response = client.models.generate_content(
+                model=modelo,
+                contents=prompt_usuario,
+                config={
+                    "system_instruction": SYSTEM_PROMPT,
+                    "temperature": 0.6,
+                    "max_output_tokens": 768,
+                },
+            )
+            return (response.text or "").strip() or "⚠️ Ciel no recibió contenido en la respuesta."
+        except Exception as e:
+            ultimo = e
+            msg = str(
