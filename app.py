@@ -153,6 +153,12 @@ st.markdown("""
         box-shadow: 0 0 15px rgba(56, 189, 248, 0.25);
         margin-top: 10px;
     }
+
+    @media (max-width: 768px) {
+        h1 { font-size: 1.4rem !important; }
+        h2 { font-size: 1.2rem !important; }
+        .stButton>button { padding: 0.5rem 1rem; font-size: 11px; }
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -203,7 +209,6 @@ def analizar_puntuacion_ciel(texto: str) -> dict[str, int]:
     conteo = Counter()
     texto_sin_fences = re.sub(r"```.*?```", "", texto, flags=re.DOTALL)
 
-    # Puntos: general, seguido, aparte y final
     puntos_totales = len(re.findall(r"(?<!\.)\.(?!\.)", texto_sin_fences))
     conteo["Punto (.)"] = puntos_totales
 
@@ -226,7 +231,6 @@ def analizar_puntuacion_ciel(texto: str) -> dict[str, int]:
     conteo["Punto y aparte"] = punto_aparte
     conteo["Punto y final"] = punto_final
 
-    # Signos básicos y compuestos
     conteo["Coma (,)"] = texto_sin_fences.count(",")
     conteo["Punto y coma (;)"] = texto_sin_fences.count(";")
     conteo["Dos puntos (:)"] = texto_sin_fences.count(":")
@@ -236,28 +240,22 @@ def analizar_puntuacion_ciel(texto: str) -> dict[str, int]:
     conteo["Corchetes ([ ])"] = texto_sin_fences.count("[") + texto_sin_fences.count("]")
     conteo["Llaves ({ })"] = texto_sin_fences.count("{") + texto_sin_fences.count("}")
 
-    # Comillas dobles y simples
-    comillas_dobles = sum(texto_sin_fences.count(c) for c in ['"', "“", "”", "«", "»"])
-    conteo["Comillas dobles"] = comillas_dobles
-
+    conteo["Comillas dobles"] = sum(texto_sin_fences.count(c) for c in ['"', "“", "”", "«", "»"])
     comillas_simples_raw = sum(texto_sin_fences.count(c) for c in ["'", "‘", "’"])
     apostrofos = len(re.findall(r"(?<=\w)['’](?=\w)", texto_sin_fences))
     conteo["Apóstrofo"] = apostrofos
     conteo["Comillas simples"] = max(0, comillas_simples_raw - apostrofos)
 
-    # Rayas y guiones
     conteo["Raya (— / –)"] = texto_sin_fences.count("—") + texto_sin_fences.count("–")
     conteo["Guion (-)"] = len(re.findall(r"(?<!-)-(?!-)", texto_sin_fences))
     conteo["Guion bajo (_)"] = texto_sin_fences.count("_")
     conteo["Barra inversa (\\)"] = texto_sin_fences.count("\\")
     conteo["Asterisco (*)"] = texto_sin_fences.count("*")
 
-    # Tildes/acentos, diéresis y punto volado
     conteo["Tilde / acento"] = len(re.findall(r"[áéíóúÁÉÍÓÚ´]", texto_sin_fences))
     conteo["Diéresis (¨ / ü)"] = len(re.findall(r"[üÜ¨]", texto_sin_fences))
     conteo["Punto volado (·)"] = texto_sin_fences.count("·")
 
-    # Símbolos especiales
     conteo["Arroba (@)"] = texto_sin_fences.count("@")
     conteo["Numeral (#)"] = texto_sin_fences.count("#")
     conteo["Porcentaje (%)"] = texto_sin_fences.count("%")
@@ -273,14 +271,12 @@ def render_auditoria_signos(texto: str, key_sufijo: str) -> None:
         if not hallazgos:
             st.caption("No se detectaron signos de la lista en este mensaje.")
             return
-        df_signos = pd.DataFrame(
-            [{"Signo": k, "Cantidad": v} for k, v in hallazgos.items()]
-        )
+        df_signos = pd.DataFrame([{"Signo": k, "Cantidad": v} for k, v in hallazgos.items()])
         st.dataframe(df_signos, use_container_width=True, hide_index=True, key=f"df_signos_{key_sufijo}")
 
 
 # ==========================================
-# FUNCIONES NÚCLEO DE AUDIO E IA (RÁPIDAS)
+# FUNCIONES NÚCLEO DE AUDIO, IA Y ASISTENCIA QR
 # ==========================================
 SYSTEM_PROMPT = (
     "Eres Ciel, una inteligencia artificial de asistencia estelar dulce, empática y concisa. "
@@ -302,8 +298,18 @@ def generar_audio_bytes(texto: str) -> bytes | None:
         return None
 
 
+def mostrar_respuesta_y_voz(texto: str, texto_voz: str | None = None, encabezado: str | None = None) -> bytes | None:
+    if encabezado:
+        st.markdown(encabezado)
+    st.markdown(texto)
+    audio_bytes = generar_audio_bytes(texto_voz or texto) if activar_voz else None
+    if audio_bytes:
+        st.audio(audio_bytes, format="audio/mp3")
+    return audio_bytes
+
+
 def _invocar_gemini_rapido(modelo: str, prompt_usuario: str) -> str:
-    # Máximo 2 reintentos cortos para evitar esperas de minutos
+    ultimo = None
     for pausa in (0, 0.5, 1.0):
         if pausa:
             time.sleep(pausa)
@@ -319,12 +325,12 @@ def _invocar_gemini_rapido(modelo: str, prompt_usuario: str) -> str:
             )
             return (response.text or "").strip() or "⚠️ Ciel no recibió contenido en la respuesta."
         except Exception as e:
+            ultimo = e
             msg = str(e)
             if "404" in msg or "403" in msg or "400" in msg:
                 raise
             if "503" not in msg and "UNAVAILABLE" not in msg and "429" not in msg:
                 raise
-            ultimo = e
     raise RuntimeError(str(ultimo))
 
 
@@ -341,6 +347,68 @@ def consultar_gemini_rapido(prompt_usuario: str) -> str:
             except Exception:
                 pass
         return f"⚠️ Error al conectar con Google Gemini: {err}"
+
+
+def preparar_dataframe_asistencia(df_base: pd.DataFrame) -> pd.DataFrame:
+    df = df_base.copy()
+    if "Asistencia" not in df.columns:
+        df["Asistencia"] = "Ausente"
+    if "Hora_Registro" not in df.columns:
+        df["Hora_Registro"] = "--:--:--"
+    df["Identificacion"] = df["Identificacion"].astype(str).str.strip()
+    return df
+
+
+def registrar_asistencia_qr(id_escaneado: str) -> tuple[str, str]:
+    df = st.session_state.df_asistencia
+    if df is None:
+        return "⚠️ Primero carga una lista o archivo de asistencia.", "warning"
+
+    id_limpio = str(id_escaneado).strip()
+    df["Identificacion"] = df["Identificacion"].astype(str).str.strip()
+    coincidencias = df.index[df["Identificacion"] == id_limpio].tolist()
+
+    if coincidencias:
+        idx = coincidencias[0]
+        nombre_alumno = df.at[idx, "Nombre"]
+        if df.at[idx, "Asistencia"] == "Presente":
+            return f"🔁 {nombre_alumno} ya registrado.", "info"
+
+        hora_actual = datetime.now().strftime("%H:%M:%S")
+        df.at[idx, "Asistencia"] = "Presente"
+        df.at[idx, "Hora_Registro"] = hora_actual
+        st.session_state.df_asistencia = df
+        return f"✅ {nombre_alumno} registrado a las {hora_actual}.", "success"
+
+    return f"❌ ID '{id_limpio}' no está en la lista.", "error"
+
+
+def decodificar_qr_imagen(imagen_pil: Image.Image) -> str:
+    detector = cv2.QRCodeDetector()
+    img_bgr = cv2.cvtColor(np.array(imagen_pil.convert("RGB")), cv2.COLOR_RGB2BGR)
+    datos, _, _ = detector.detectAndDecode(img_bgr)
+    if datos:
+        return datos.strip()
+    gris = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    datos_gris, _, _ = detector.detectAndDecode(gris)
+    return datos_gris.strip() if datos_gris else ""
+
+
+def procesar_lectura_qr(dato_qr: str, origen_token: str) -> None:
+    token_actual = f"{origen_token}:{dato_qr}"
+    if token_actual != st.session_state.ultimo_qr_token:
+        st.session_state.ultimo_qr_token = token_actual
+        mensaje, nivel = registrar_asistencia_qr(dato_qr)
+        st.session_state["ultimo_resultado_qr"] = (mensaje, nivel)
+        st.session_state["ultimo_audio_qr"] = generar_audio_bytes(mensaje) if activar_voz else None
+
+    resultado = st.session_state.get("ultimo_resultado_qr")
+    if resultado:
+        mensaje, nivel = resultado
+        getattr(st, nivel)(mensaje)
+        audio_qr = st.session_state.get("ultimo_audio_qr")
+        if activar_voz and audio_qr:
+            st.audio(audio_qr, format="audio/mp3")
 
 
 # ==========================================
@@ -394,3 +462,222 @@ if modo == "🤖 Modo IA (Tutor)":
                 "content": respuesta_texto,
                 "audio_bytes": audio_bytes,
             })
+
+# ==========================================
+# 2. AYUDANTE ESTELAR (Inscripción Paso a Paso)
+# ==========================================
+elif modo == "🌟 Ayudante Estelar":
+    st.title("🌟 Ayudante Estelar — Guía de Inscripción")
+    st.markdown("<p style='color: #94a3b8;'>Orientación paso a paso para facilitar tus trámites y procesos de inscripción universitaria sin complicaciones.</p>", unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        universidad = st.text_input("Universidad o Sistema Web (Ej. UNEFA / SICEU):")
+    with col2:
+        paso_actual = st.text_input("¿En qué parte o paso tienes dudas?:")
+
+    if st.button("🚀 Generar Guía Paso a Paso"):
+        if universidad and paso_actual:
+            with st.spinner("Ciel está preparando tu ruta de inscripción estelar..."):
+                prompt_inscripcion = (
+                    f"El estudiante necesita ayuda con su proceso de inscripción en la universidad "
+                    f"o sistema '{universidad}', específicamente en este punto: '{paso_actual}'. "
+                    f"Explícale paso a paso qué debe hacer."
+                )
+                respuesta = consultar_gemini_rapido(prompt_inscripcion)
+                mostrar_respuesta_y_voz(respuesta, encabezado="### 🌟 Orientación de Ciel:")
+        else:
+            st.warning("Por favor, completa ambos campos para que Ciel pueda guiarte con precisión.")
+
+# ==========================================
+# 3. MODO PLAN DE ESTUDIO
+# ==========================================
+elif modo == "📅 Modo Plan de Estudio":
+    st.title("📅 Planificador Cuántico")
+    st.markdown("<p style='color: #94a3b8;'>Optimización temporal y distribución de cargas de estudio.</p>", unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        materia = st.text_input("Materia o Examen:")
+        fecha_examen = st.text_input("¿Para cuándo es?:")
+    with col2:
+        horas_disponibles = st.slider("Horas de estudio diarias:", 1, 8, 2)
+
+    if st.button("✨ Iniciar Secuencia de Planificación"):
+        if materia:
+            with st.spinner("Calculando ruta temporal óptima..."):
+                prompt_plan = (
+                    f"Crea un plan detallado para la materia '{materia}'. "
+                    f"El examen es {fecha_examen} y cuenta con {horas_disponibles} horas diarias."
+                )
+                respuesta = consultar_gemini_rapido(prompt_plan)
+                mostrar_respuesta_y_voz(respuesta)
+        else:
+            st.warning("Debe ingresar la materia o examen.")
+
+# ==========================================
+# 4. MODO LECTOR DE DATOS Y ARCHIVO ESTELAR
+# ==========================================
+elif modo == "📄 Modo Lector de Documentos":
+    st.title("📄 Lector de datos y archivo estelar")
+    st.markdown("<p style='color: #94a3b8;'>Análisis estelar de contenido documental (PDF / TXT).</p>", unsafe_allow_html=True)
+
+    uploaded_file = st.file_uploader("Cargue su archivo de texto o PDF", type=["pdf", "txt"])
+
+    if uploaded_file is not None:
+        st.success(f"¡Archivo '{uploaded_file.name}' sincronizado con éxito!")
+        pregunta_doc = st.text_input("¿Qué parámetro o análisis requiere extraer del documento?")
+
+        if st.button("🔍 Ejecutar Análisis Documental"):
+            if pregunta_doc:
+                with st.spinner("Extrayendo información del documento..."):
+                    try:
+                        if uploaded_file.name.lower().endswith(".pdf"):
+                            reader = PdfReader(uploaded_file)
+                            texto_extraido = "\n".join((page.extract_text() or "") for page in reader.pages)
+                        else:
+                            texto_extraido = uploaded_file.getvalue().decode("utf-8", errors="replace")
+
+                        if len(texto_extraido) > 8000:
+                            st.info("El documento supera los 8,000 caracteres; se analizarán los primeros 8,000 caracteres.")
+
+                        texto_corto = texto_extraido[:8000]
+                        prompt_doc = f"Basado en este documento:\n{texto_corto}\n\nResponde: {pregunta_doc}"
+                        respuesta = consultar_gemini_rapido(prompt_doc)
+                        mostrar_respuesta_y_voz(respuesta, encabezado="### 💡 Diagnóstico de Ciel:")
+                    except Exception as e:
+                        st.error(f"Error al procesar el archivo: {e}")
+            else:
+                st.warning("Ingrese una consulta sobre el documento.")
+
+# ==========================================
+# 5. SIMULADOR DE PRUEBA CÓSMICO
+# ==========================================
+elif modo == "📝 Modo Creador de Exámenes":
+    st.title("📝 Simulador de prueba cósmico")
+    st.markdown("<p style='color: #94a3b8;'>Generación avanzada de reactivos y evaluaciones cronometradas.</p>", unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        tema_examen = st.text_input("¿Sobre qué área temática se evaluará?")
+        dificultad = st.selectbox("Nivel de calibración:", ["Básico", "Intermedio", "Universitario / Avanzado"])
+    with col2:
+        num_preguntas = st.slider("Cantidad de reactivos:", 3, 10, 5)
+        tiempo_limite = st.slider("Tiempo límite para resolver (minutos):", 1, 30, 10)
+        tipo_preguntas = st.selectbox("Formato de evaluación:", ["Opción múltiple", "Verdadero o Falso", "Preguntas de Desarrollo"])
+
+    if st.button("🚀 Iniciar Evaluación Cronometrada"):
+        if tema_examen:
+            with st.spinner("Generando evaluación y calibrando temporizador estelar..."):
+                prompt_examen = (
+                    f"Crea un examen cronometrado de {num_preguntas} preguntas tipo '{tipo_preguntas}' "
+                    f"sobre '{tema_examen}' con un límite de tiempo de {tiempo_limite} minutos "
+                    f"(Dificultad: {dificultad})."
+                )
+                respuesta = consultar_gemini_rapido(prompt_examen)
+                mostrar_respuesta_y_voz(
+                    respuesta,
+                    texto_voz=f"Evaluación iniciada. Cuentas con {tiempo_limite} minutos para resolverla.",
+                    encabezado=f"### ⏱️ Evaluación Estelar Activa (Límite: {tiempo_limite} minutos)",
+                )
+        else:
+            st.warning("¡Debe especificar el tema de la evaluación!")
+
+# ==========================================
+# 6. MODO ESCÁNER QR DE ASISTENCIA
+# ==========================================
+elif modo == "📷 Modo Escáner QR":
+    st.title("📷 Control de Asistencia QR — Ciel AI")
+    st.markdown("<p style='color: #94a3b8;'>Carga tu listado en Excel, escanea códigos QR desde cámara o imagen y descarga el reporte actualizado.</p>", unsafe_allow_html=True)
+
+    col_izq, col_der = st.columns(2)
+
+    with col_izq:
+        st.subheader("1. Gestión de Listados (.xlsx)")
+        archivo_excel = st.file_uploader(
+            "Sube una Lista Oficial o una Asistencia Existente (.xlsx)",
+            type=["xlsx"],
+            key="uploader_asistencia_xlsx",
+        )
+
+        if archivo_excel is not None:
+            try:
+                df_leido = pd.read_excel(archivo_excel)
+                if not {"Identificacion", "Nombre"}.issubset(df_leido.columns):
+                    st.error("El archivo debe contener las columnas 'Identificacion' y 'Nombre'.")
+                elif st.session_state.get("ultimo_excel_cargado") != archivo_excel.name:
+                    st.session_state.df_asistencia = preparar_dataframe_asistencia(df_leido)
+                    st.session_state.nombre_archivo_qr = f"asistencia_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
+                    st.session_state.ultimo_excel_cargado = archivo_excel.name
+                    st.success(f"Listado '{archivo_excel.name}' cargado correctamente.")
+            except Exception as e:
+                st.error(f"No se pudo leer el archivo Excel: {e}")
+
+    with col_der:
+        st.subheader("2. Estado del Sistema")
+        if st.session_state.df_asistencia is not None:
+            df_actual = st.session_state.df_asistencia
+            presentes = int((df_actual["Asistencia"] == "Presente").sum())
+            ausentes = int((df_actual["Asistencia"] == "Ausente").sum())
+            st.success(f"Trabajando en: {st.session_state.nombre_archivo_qr}")
+            m1, m2 = st.columns(2)
+            m1.metric("Presentes", presentes)
+            m2.metric("Ausentes", ausentes)
+        else:
+            st.warning("No se ha cargado ningún listado todavía.")
+
+    st.markdown("---")
+    st.subheader("3. Escaneo de Código QR o Registro Manual")
+
+    if st.session_state.df_asistencia is not None:
+        tab_camara, tab_imagen, tab_manual = st.tabs([
+            "📸 Cámara del Dispositivo",
+            "🖼️ Subir Imagen QR",
+            "⌨️ Ingresar ID Manual",
+        ])
+
+        with tab_camara:
+            foto_camara = st.camera_input("Apunta tu cámara al código QR")
+            if foto_camara is not None:
+                dato_qr = decodificar_qr_imagen(Image.open(foto_camara))
+                if dato_qr:
+                    procesar_lectura_qr(dato_qr, f"cam:{foto_camara.size}")
+                else:
+                    st.info("No se detectó un código QR claro en la captura.")
+
+        with tab_imagen:
+            imagen_qr_subida = st.file_uploader("Sube una foto o captura con el código QR", type=["png", "jpg", "jpeg"])
+            if imagen_qr_subida is not None:
+                img_subida = Image.open(imagen_qr_subida)
+                st.image(img_subida, caption="Imagen cargada", width=250)
+                dato_qr_img = decodificar_qr_imagen(img_subida)
+                if dato_qr_img:
+                    procesar_lectura_qr(dato_qr_img, f"img:{imagen_qr_subida.name}")
+                else:
+                    st.warning("No se pudo leer ningún código QR en la imagen.")
+
+        with tab_manual:
+            id_manual = st.text_input("Escribe o pega el valor de Identificación del QR:")
+            if st.button("✅ Registrar ID"):
+                if id_manual.strip():
+                    procesar_lectura_qr(id_manual.strip(), f"manual:{datetime.now().timestamp()}")
+                else:
+                    st.warning("Ingresa un ID válido.")
+
+        st.markdown("---")
+        st.subheader("4. Listado Actual y Descarga de Excel")
+        st.dataframe(st.session_state.df_asistencia, use_container_width=True)
+
+        buffer_excel = BytesIO()
+        with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
+            st.session_state.df_asistencia.to_excel(writer, index=False, sheet_name="Asistencia")
+        buffer_excel.seek(0)
+
+        st.download_button(
+            label="📥 Descargar Reporte de Asistencia (.xlsx)",
+            data=buffer_excel,
+            file_name=st.session_state.nombre_archivo_qr,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    else:
+        st.info("Carga primero un archivo `.xlsx` con las columnas `Identificacion` y `Nombre` para habilitar el registro de asistencia.")
