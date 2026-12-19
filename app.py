@@ -1,5 +1,4 @@
-
-   from collections import Counter
+from collections import Counter
 from datetime import datetime
 from io import BytesIO
 import json
@@ -783,3 +782,29 @@ elif modo == "📷 Modo Escáner QR":
                 st.error(f"No se pudo leer el archivo Excel: {e}")
 
     with col_der:
+        st.subheader("2. Estado del Sistema")
+        if st.session_state.df_asistencia is not None:
+            df_actual = st.session_state.df_asistencia
+            presentes = int((df_actual["Asistencia"] == "Presente").sum())
+            ausentes = int((df_actual["Asistencia"] == "Ausente").sum())
+            st.success(f"Trabajando en: {st.session_state.nombre_archivo_qr}")
+            m1, m2 = st.columns(2)
+            m1.metric("Presentes", presentes)
+            m2.metric("Ausentes", ausentes)
+        else:
+            st.warning("No se ha cargado ningún listado todavía.")
+
+    st.markdown("---")
+    st.subheader("3. Escaneo de Código QR o Registro Manual")
+
+    if st.session_state.df_asistencia is not None:
+        tab_camara, tab_imagen, tab_manual = st.tabs([
+            "📸 Cámara del Dispositivo",
+            "🖼️ Subir Imagen QR",
+            "⌨️ Ingresar ID Manual",
+        ])
+
+        with tab_camara:
+            foto_camara = st.camera_input("Apunta tu cámara al código QR")
+            if foto_camara is not None:
+                dato_qr =
